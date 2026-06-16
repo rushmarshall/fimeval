@@ -205,15 +205,23 @@ def evaluateFIM(
         pwb_obj = ExtractPWB(boundary=boundary_gdf, save=False)
         gdf = pwb_obj.gdf
 
-    gdf = gdf.to_crs(benchmark_crs)
-    shapes1 = [geom for geom in gdf.geometry if geom is not None and not geom.is_empty]
-    pwb_mask_b = features.geometry_mask(
-        shapes1,
-        transform=out_transform1,
-        invert=True,  # True → pixels INSIDE PWB polygons
-        out_shape=out_image1.shape,  # (H, W)
-    )
-    out_image1[pwb_mask_b & aoi_valid_b] = 0
+    # PWB guard: the ArcGIS permanent-water-body query returns an empty GeoDataFrame (no geometry
+    # column) for reaches with no mapped water bodies, so to_crs/geometry raised "active geometry
+    # column not set" and aborted the scoring. No water bodies means nothing to remove, so skip the
+    # removal and keep the full benchmark. shapes1 is always defined for the second classification block.
+    if gdf is not None and len(gdf) and ("geometry" in getattr(gdf, "columns", [])):
+        gdf = gdf.to_crs(benchmark_crs)
+        shapes1 = [geom for geom in gdf.geometry if geom is not None and not geom.is_empty]
+        if shapes1:
+            pwb_mask_b = features.geometry_mask(
+                shapes1,
+                transform=out_transform1,
+                invert=True,  # True → pixels INSIDE PWB polygons
+                out_shape=out_image1.shape,  # (H, W)
+            )
+            out_image1[pwb_mask_b & aoi_valid_b] = 0
+    else:
+        shapes1 = []
     benchmark_wet_count = int(np.sum((out_image1 == 2) & aoi_valid_b))
     benchmark_dry_count = int(np.sum((out_image1 == 0) & aoi_valid_b))
     wet_to_dry_ratio = (
@@ -330,14 +338,16 @@ def evaluateFIM(
         # AOI validity mask for the candidate: True = inside AOI (not the 255 fill). Without this guard, PWB polygons that straddle the boundary would stamp 5 onto outside-AOI pixels, corrupting the confusion raster.
         aoi_valid_c = out_image2 != 255  # shape: (H2, W2)
 
-        # Classify permanent-water-body pixels as 5, ONLY inside the AOI shapes1 and gdf are already reprojected to benchmark_crs above.
-        pwb_mask_c = features.geometry_mask(
-            shapes1,
-            transform=out_transform2,
-            invert=True,  # True - pixels INSIDE PWB polygons
-            out_shape=out_image2.shape,  # (H2, W2)
-        )
-        out_image2[pwb_mask_c & aoi_valid_c] = 5
+        # Classify permanent-water-body pixels as 5, ONLY inside the AOI. shapes1 and gdf are already
+        # reprojected to benchmark_crs above. PWB guard: only when water bodies were actually found.
+        if shapes1:
+            pwb_mask_c = features.geometry_mask(
+                shapes1,
+                transform=out_transform2,
+                invert=True,  # True - pixels INSIDE PWB polygons
+                out_shape=out_image2.shape,  # (H2, W2)
+            )
+            out_image2[pwb_mask_c & aoi_valid_c] = 5
 
         # Save the clipped candidate raster
         candidate_basename = os.path.basename(candidate_path).split(".")[0]
